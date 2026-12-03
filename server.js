@@ -10,7 +10,6 @@ app.get("/health", (q, r) => r.send("ok"));
 
 /* ---------- accounts: Postgres when DATABASE_URL is set, otherwise a local JSON file ---------- */
 const FILE = process.env.DATA_FILE || path.join(__dirname, "data.json");
-const START = 1000000;
 let pool = null;
 if (process.env.DATABASE_URL) {
   const { Pool } = require("pg");
@@ -46,7 +45,7 @@ let saveT = null;
 const save = () => { clearTimeout(saveT); saveT = setTimeout(flush, 500); };
 process.on("SIGTERM", async () => { await flush(); process.exit(0); });
 const cents = n => Math.round(n * 100) / 100;
-const snap = a => ({ id: a.id, name: a.name, m: a.m, inv: a.inv });
+const snap = a => ({ id: a.id, name: a.name, pend: a.pend || 0, inv: a.inv });
 const pushMe = a => io.to("acct:" + a.id).emit("me", snap(a));
 const cleanName = s => String(s || "").replace(/[^\w \-.]/g, "").trim().slice(0, 16);
 
@@ -84,14 +83,14 @@ function leave(r, a) {
   if (i < 0) return false;
   if (r.host === a.id) { // host leaves: close the room, refund everyone
     for (const s of r.slots) if (s && !s.bot) {
-      const x = byId.get(s.id); x.m = cents(x.m + r.cost); inRoom.delete(s.id); pushMe(x);
+      const x = byId.get(s.id); x.pend = cents((x.pend || 0) + r.cost); inRoom.delete(s.id); pushMe(x);
     }
     io.to("room:" + r.code).emit("battle:closed", { code: r.code });
     io.in("room:" + r.code).socketsLeave("room:" + r.code);
     rooms.delete(r.code);
     io.to("lobby").emit("battle:list", list());
   } else {
-    a.m = cents(a.m + r.cost); r.slots[i] = null; inRoom.delete(a.id);
+    a.pend = cents((a.pend || 0) + r.cost); r.slots[i] = null; inRoom.delete(a.id);
     io.in("acct:" + a.id).socketsLeave("room:" + r.code);
     pushMe(a); bcast(r);
   }
@@ -151,7 +150,7 @@ io.on("connection", sock => {
     const t = d && typeof d.token === "string" ? d.token : "";
     if (!/^[a-f0-9]{32}$/.test(t)) return cb({ ok: false, err: "Bad token" });
     if (!accts[t]) {
-      accts[t] = { id: crypto.randomBytes(5).toString("hex"), name: "Player" + (Math.random() * 900 + 100 | 0), m: START, inv: [] };
+      accts[t] = { id: crypto.randomBytes(5).toString("hex"), name: "Player" + (Math.random() * 900 + 100 | 0), pend: 0, inv: [] };
       byId.set(accts[t].id, accts[t]);
     }
     a = accts[t];
@@ -178,8 +177,7 @@ io.on("connection", sock => {
     if (inRoom.has(a.id)) return cb({ ok: false, err: "You are already in a battle" });
     const r = { code: newCode(), host: a.id, cases: cs, n, mode: d.mode, status: "waiting", slots: Array(n).fill(null) };
     r.cost = roomCost(r);
-    if (a.m < r.cost) return cb({ ok: false, err: "Not enough battle money" });
-    a.m = cents(a.m - r.cost);
+    if (!(+d.bal >= r.cost)) return cb({ ok: false, err: "Not enough money" });
     rooms.set(r.code, r);
     place(r, a, sock, 0);
     save(); pushMe(a); bcast(r);
@@ -192,9 +190,8 @@ io.on("connection", sock => {
     if (!r) return cb({ ok: false, err: "Battle not found" });
     if (r.status !== "waiting") return cb({ ok: false, err: "Already started" });
     if (inRoom.has(a.id)) return cb({ ok: false, err: "You are already in a battle" });
-    if (a.m < r.cost) return cb({ ok: false, err: "Not enough battle money" });
-    a.m = cents(a.m - r.cost);
-    if (!place(r, a, sock, d.slot)) { a.m = cents(a.m + r.cost); return cb({ ok: false, err: "Battle is full" }); }
+    if (!(+d.bal >= r.cost)) return cb({ ok: false, err: "Not enough money" });
+    if (!place(r, a, sock, d.slot)) return cb({ ok: false, err: "Battle is full" });
     save(); pushMe(a); bcast(r);
     cb({ ok: true, room: pub(r) });
     maybeStart(r);
@@ -215,27 +212,11 @@ io.on("connection", sock => {
     maybeStart(r);
   });
 
-  sock.on("inv:sell", (ids, cb) => {
+  sock.on("claim:all", (d, cb) => { // hands winnings + refunds to the page, which adds them to the main game
     cb = fn(cb); if (!need(cb)) return;
-    const set = new Set(Array.isArray(ids) ? ids : []);
-    const sold = a.inv.filter(i => set.has(i.id));
-    a.inv = a.inv.filter(i => !set.has(i.id));
-    a.m = cents(a.m + sold.reduce((s, i) => s + i.pr, 0));
-    save(); pushMe(a); cb({ ok: true, me: snap(a) });
-  });
-
-  sock.on("inv:claim", (ids, cb) => { // moves items out of the battle inventory so the page can add them to the local game
-    cb = fn(cb); if (!need(cb)) return;
-    const set = new Set(Array.isArray(ids) ? ids : []);
-    const out = a.inv.filter(i => set.has(i.id));
-    a.inv = a.inv.filter(i => !set.has(i.id));
-    save(); pushMe(a); cb({ ok: true, items: out, me: snap(a) });
-  });
-
-  sock.on("wallet:refill", (d, cb) => {
-    cb = fn(cb); if (!need(cb)) return;
-    if (a.m >= 100) return cb({ ok: false, err: "Only when you have under $100" });
-    a.m = 10000; save(); pushMe(a); cb({ ok: true, me: snap(a) });
+    const items = a.inv, money = cents(a.pend || 0);
+    a.inv = []; a.pend = 0;
+    save(); cb({ ok: true, items, money });
   });
 
   sock.on("disconnect", () => {

@@ -236,10 +236,8 @@ img.sk[data-v]{cursor:zoom-in}
  <div class="row" style="justify-content:space-between"><h2>Case Battles</h2><span class="row"><span class="note" id="bst">connecting…</span><button class="btn g" id="bx">Close</button></span></div>
  <div class="row" style="margin:8px 0">
   <input id="bnm" maxlength="16" style="width:140px" placeholder="Your name">
-  <b>Battle wallet: <span id="bbal">$0.00</span></b>
-  <button class="btn g" id="bfill" style="padding:4px 10px;font-size:14px" title="Only works under $100">Refill</button>
+  <b>Your balance: <span id="bbal">$0.00</span></b>
   <button class="btn g" id="blob" style="padding:4px 10px;font-size:14px">Lobby</button>
-  <button class="btn g" id="bwin" style="padding:4px 10px;font-size:14px">Winnings (<span id="bwn">0</span>)</button>
  </div>
  <div class="ls" id="bbody"></div>
 </div></div>
@@ -665,7 +663,7 @@ function connect(){
       sock=io(base||undefined);
       sock.on("connect",()=>{status("connecting…");sock.emit("hello",{token:token(),name:$("bnm").value},r=>{
         if(!r||!r.ok){status("sign-in failed");return}
-        status("online");setMe(r.me);rooms=r.list;if(r.room){room=r.room;view="room"}draw();res()})});
+        status("online");bal();setMe(r.me);rooms=r.list;if(r.room){room=r.room;view="room"}draw();res()})});
       sock.on("disconnect",()=>status("disconnected – reconnecting…"));
       sock.on("me",setMe);
       sock.on("battle:list",l=>{rooms=l;if(view==="lobby")drawList()});
@@ -678,7 +676,22 @@ function connect(){
   });
   return loading;
 }
-function setMe(m){me=m;$("bbal").textContent=f$(m.m);$("bwn").textContent=m.inv.length;if(document.activeElement!==$("bnm"))$("bnm").value=m.name;if(view==="win")drawWin()}
+const bal=()=>{$("bbal").textContent=f$(S.m)};
+let claiming=false;
+async function deliver(){ // winnings and refunds go straight into the main game
+  if(claiming||!me||!(me.inv.length||me.pend>0))return;
+  claiming=true;
+  try{
+    const r=await call("claim:all");
+    if(r&&r.ok){
+      r.items.forEach(i=>{i.id=Date.now()+Math.random();S.inv.push(i);S.st.n++;S.st.tc[i.t]++;if(i.st)S.st.stt++;if(!S.st.best||i.pr>S.st.best.pr)S.st.best={w:i.w,s:i.s,pr:i.pr,st:i.st,pt:i.pt}});
+      S.m=+(S.m+r.money).toFixed(2);save();render();bal();
+      if(r.items.length)toast(`+${r.items.length} skin${r.items.length===1?"":"s"} added to your inventory`);
+      else if(r.money>0)toast(`Refunded ${f$(r.money)}`);
+    }
+  }finally{claiming=false}
+}
+function setMe(m){me=m;bal();if(document.activeElement!==$("bnm"))$("bnm").value=m.name;deliver()}
 const call=(ev,d)=>new Promise(r=>sock.emit(ev,d,r));
 const toast=t=>status(t);
 
@@ -767,31 +780,15 @@ function onEnd(d){
     room.slots.forEach((s,i)=>{const b=$("bs"+i);if(!b)return;b.classList.add(d.winners.includes(i)?"win":"lose");$("tt"+i).textContent=f$(d.totals[i])});
     const bn=$("bbn");
     if(d.houseWon)bn.textContent="The bots win this one – no payout";
-    else if(myI>=0&&d.payouts[myI])bn.textContent=`🏆 You won ${d.payouts[myI].n} skins worth ${f$(d.payouts[myI].val)} – check Winnings`;
+    else if(myI>=0&&d.payouts[myI])bn.textContent=`🏆 You won ${d.payouts[myI].n} skins worth ${f$(d.payouts[myI].val)} – added to your inventory`;
     else if(myI>=0)bn.textContent="You lost this battle";
     else bn.textContent="Battle finished";
     $("bact").innerHTML=`<button class="btn g" id="bback">Back to lobby</button>`;
   },600);
 }
 
-/* ----- winnings ----- */
-function drawWin(){
-  const inv=me?me.inv.slice().sort((a,b)=>b.pr-a.pr):[];
-  inv.forEach(reg);
-  el.innerHTML=`<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>Battle winnings · worth ${f$(inv.reduce((s,i)=>s+i.pr,0))}</b>
-   <span class="row"><button class="btn g" id="wsa">Sell all</button><button class="btn" id="wca">Send all to my game</button></span></div>
-   <div class="note" style="margin-bottom:8px">Sell adds money to your battle wallet. Send moves skins into your main inventory on this device.</div>
-   <div class="wgrid">${inv.map(i=>`<div class="wcard" style="border-color:${tc(i)}">${img(i)}<b>${i.st?'<span class="st">StatTrak™ </span>':""}${esc(i.w)} | ${esc(i.s)}</b><div>${f$(i.pr)}</div>
-   <div class="row" style="justify-content:center;gap:4px;margin-top:4px"><button class="btn g" data-sell="${i.id}" style="padding:3px 8px;font-size:13px">Sell</button><button class="btn g" data-send="${i.id}" style="padding:3px 8px;font-size:13px">Send</button></div></div>`).join("")||'<div class="note">Nothing yet. Win a battle!</div>'}</div>`;
-}
-async function claim(ids){
-  const r=await call("inv:claim",ids);if(!r.ok)return;
-  r.items.forEach(i=>{i.id=Date.now()+Math.random();S.inv.push(i);S.st.n++;S.st.tc[i.t]++;if(i.st)S.st.stt++;if(!S.st.best||i.pr>S.st.best.pr)S.st.best={w:i.w,s:i.s,pr:i.pr,st:i.st,pt:i.pt}});
-  save();render();toast(`Sent ${r.items.length} skin${r.items.length===1?"":"s"} to your game`);
-}
-
 /* ----- navigation / clicks ----- */
-function draw(){if(view==="room"&&room)drawRoom(true);else if(view==="win")drawWin();else{view="lobby";drawLobby()}}
+function draw(){if(view==="room"&&room)drawRoom(true);else{view="lobby";drawLobby()}}
 async function open(){
   $("bm").hidden=false;
   try{await connect()}catch(e){el.innerHTML='<div class="note">Could not reach the battle server. Open the game from your Render link, or check that the server is running.</div>';return}
@@ -802,8 +799,6 @@ $("bx").onclick=()=>{$("bm").hidden=true};
 $("bm").onclick=e=>{if(e.target.id==="bm")$("bm").hidden=true};
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("bm").hidden)$("bm").hidden=true});
 $("blob").onclick=()=>{if(!sock)return;view="lobby";drawLobby()};
-$("bwin").onclick=()=>{if(!sock)return;view="win";drawWin()};
-$("bfill").onclick=async()=>{if(!sock)return;const r=await call("wallet:refill");if(!r.ok)toast(r.err)};
 $("bnm").onchange=()=>{if(sock)sock.emit("name",$("bnm").value)};
 el.addEventListener("click",async e=>{
   const t=e.target.closest("button,.chip");if(!t||!sock)return;
@@ -811,19 +806,19 @@ el.addEventListener("click",async e=>{
   else if(t.dataset.rm!==undefined){draft.cases.splice(+t.dataset.rm,1);drawDraft()}
   else if(t.id==="bcr"){
     if(!draft.cases.length){toast("Add at least one case");return}
-    const r=await call("battle:create",draft);if(!r.ok){toast(r.err);return}
+    if(S.m<draftCost()){toast("Not enough money");return}
+    const r=await call("battle:create",{...draft,bal:S.m});if(!r.ok){toast(r.err);return}
+    S.m=+(S.m-r.room.cost).toFixed(2);save();render();bal();
     room=r.room;view="room";drawRoom(true)}
   else if(t.dataset.join||t.id==="bjn"||t.dataset.slot!==undefined){
     const code=t.dataset.join||(t.id==="bjn"?$("bcd").value.trim().toUpperCase():room.code);
-    const r=await call("battle:join",{code,slot:t.dataset.slot!==undefined?+t.dataset.slot:undefined});
-    if(!r.ok){toast(r.err);return}room=r.room;view="room";drawRoom(true)}
+    const r=await call("battle:join",{code,slot:t.dataset.slot!==undefined?+t.dataset.slot:undefined,bal:S.m});
+    if(!r.ok){toast(r.err);return}
+    S.m=+(S.m-r.room.cost).toFixed(2);save();render();bal();
+    room=r.room;view="room";drawRoom(true)}
   else if(t.id==="blv"){await call("battle:leave");room=null;view="lobby";drawLobby()}
   else if(t.id==="bbot")call("battle:bots");
   else if(t.id==="bback"){room=null;view="lobby";drawLobby()}
-  else if(t.dataset.sell){await call("inv:sell",[t.dataset.sell])}
-  else if(t.id==="wsa"){await call("inv:sell",me.inv.map(i=>i.id))}
-  else if(t.dataset.send){claim([t.dataset.send])}
-  else if(t.id==="wca"){claim(me.inv.map(i=>i.id))}
 });
 el.addEventListener("change",e=>{
   if(e.target.id==="bpl")draft.players=+e.target.value;
